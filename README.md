@@ -1,15 +1,12 @@
 # KeyCorrect
 
-KeyCorrect is a spelling corrector for the menu bar on macOS 27 and Apple silicon. Its Rust engine tracks the current token, decides whether it can be corrected, and computes the smallest edit. The SwiftUI app uses the macOS spelling dictionary for the chosen language and applies the correction before Space or Return.
+KeyCorrect is a spelling corrector for the menu bar on macOS 27 and Apple silicon. It asks AppKit's native spelling service for a correction in the chosen language and applies it before Space or Return. Its Rust engine tracks the current token, checks whether the edit is eligible, and computes the smallest replacement.
 
 ## Install
 
-1. Download `KeyCorrect.dmg`, open the disk image, and drag **KeyCorrect** to **Applications**. [KeyCorrect releases](https://github.com/paulorsv01/keycorrect/releases/latest)
-2. Open **KeyCorrect** from **Applications**.
-3. The app is ad hoc signed. If Gatekeeper blocks the first launch and you trust the source, go to **System Settings › Privacy & Security**, choose **Open Anyway** for KeyCorrect, and confirm. [Apple instructions](https://support.apple.com/en-us/102445)
-4. Grant **Accessibility** in the KeyCorrect setup window. If the app needs another permission, follow the instructions in that window. The menu bar icon shows the current status.
-
-To verify the download, put `KeyCorrect.dmg` and `KeyCorrect.dmg.sha256` in the same folder and run `shasum -a 256 -c KeyCorrect.dmg.sha256`. Distribution under the standard Gatekeeper policy requires Developer ID signing and notarization. [Apple requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+1. Clone the repository and build the app from source with Xcode 27 and Rust. Run `./scripts/bundle.sh --app-only` from the repository root. [Build instructions](#build-and-test)
+2. Copy `dist/KeyCorrect.app` to **Applications** and open it there.
+3. Grant **Accessibility** in the KeyCorrect setup window. If the app needs another permission, follow the instructions in that window. The menu bar icon shows the current status.
 
 ## Use
 
@@ -24,6 +21,7 @@ Accessibility lets KeyCorrect receive keystrokes and apply corrections in the fo
 
 - Space and Return trigger correction. Punctuation stays with the word until the next delimiter. Return may send a message, so corrections triggered by Return do not support immediate undo.
 - Hyphenated words, digits, mixed capitalization, URLs, mentions, and other technical tokens pass through as typed. The corrector works on isolated words, so valid words such as `esta` are preserved.
+- Each spelling request contains a single word. An editor that sends surrounding text to macOS or uses different correction settings may produce a different result.
 - Correction pauses with composing input methods. Ambiguous dead keys and the press-and-hold accent picker can cause KeyCorrect to skip the current token.
 - Dictation, paste, and autofill can change text outside the observed keystroke stream. If the focused app does not expose text through Accessibility, KeyCorrect may use the token it observed. Undo requires Accessibility to confirm the field and its text.
 - Spotlight and other panels that do not become the active app follow the settings of the app behind them. An ad hoc signed update may require a new Accessibility grant.
