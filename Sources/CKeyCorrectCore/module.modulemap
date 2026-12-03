@@ -1,0 +1,4 @@
+module CKeyCorrectCore {
+    header "keycorrect_core.h"
+    export *
+}

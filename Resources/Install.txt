@@ -1,0 +1,16 @@
+KeyCorrect for macOS 27 on Apple silicon
+
+1. Drag KeyCorrect to Applications.
+2. Open KeyCorrect from Applications.
+3. If macOS blocks the first launch, open System Settings > Privacy & Security.
+   Choose Open Anyway for KeyCorrect, then confirm Open. Use this option if
+   you trust the source. This build is ad hoc signed and has no notarization.
+4. Use the KeyCorrect welcome window to grant Accessibility. The app then
+   appears in the menu bar. Pick your spelling language from Language.
+
+KeyCorrect uses the Mac spelling dictionary and keeps the word being typed
+in memory. It sends no keystrokes over the network.
+
+To remove KeyCorrect, turn off Launch at Login in its menu, quit from the
+same menu, move KeyCorrect from Applications to Trash, and remove its entry
+from System Settings > Privacy & Security > Accessibility.

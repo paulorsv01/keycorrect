@@ -1,0 +1,13 @@
+[package]
+name = "keycorrect_core"
+version = "0.1.0"
+edition = "2024"
+license = "0BSD"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
