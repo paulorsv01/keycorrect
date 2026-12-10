@@ -34,7 +34,7 @@ impl Field<'_> {
 }
 
 impl Callbacks for Field<'_> {
-    fn spell(&mut self, core: &str) -> Option<String> {
+    fn spell(&mut self, core: &str, _raw: &str) -> Option<String> {
         self.lookups.push(core.into());
         self.candidate
             .or(match core {
@@ -208,7 +208,6 @@ fn skips_ineligible_tokens_without_consulting_spell_service() {
         ":voce:",
         "voce123",
         "vOce",
-        "VOCE",
         "v",
         "d''agua",
         "voce..",
@@ -266,6 +265,7 @@ fn rejects_bad_candidates_and_only_changes_diacritics_for_titlecase() {
         ("Voce", "você"),
         ("Voce", "Vida"),
         ("Voce", "VOCÊ"),
+        ("VOCE", "VIDA"),
         ("você", "voce\u{302}"),
     ] {
         let mut session = Session::default();
@@ -279,6 +279,11 @@ fn rejects_bad_candidates_and_only_changes_diacritics_for_titlecase() {
     session.word("Voce");
     session.event(Input::Space, false);
     assert_eq!(session.field.text, "Você ");
+
+    session.field.candidate = Some("NÃO");
+    session.word("NAO");
+    session.event(Input::Return, false);
+    assert_eq!(session.field.text, "Você NÃO\n");
 }
 
 #[test]

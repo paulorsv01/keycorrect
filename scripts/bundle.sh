@@ -23,7 +23,10 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$bin" "$app/Contents/MacOS/KeyCorrect"
 install -m 644 "$root/Resources/Info.plist" "$app/Contents/Info.plist"
 install -m 644 "$root/LICENSE" "$app/Contents/Resources/License.txt"
+install -m 644 "$root/Resources/WordFrequencyNotice.md" "$app/Contents/Resources/WordFrequencyNotice.md"
 install -m 644 "$root/Resources/Third-Party-Notices.txt" "$app/Contents/Resources/Third-Party-Notices.txt"
+
+"$root/scripts/bundle-grammar.sh" "$app/Contents/Resources/LanguageTool"
 
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - --options runtime --timestamp=none "$app"

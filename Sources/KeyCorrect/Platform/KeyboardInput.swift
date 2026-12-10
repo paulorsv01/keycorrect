@@ -8,6 +8,13 @@ enum KeyboardInput: Equatable {
     case backspace
     case space
     case enter
+
+    var draftReviewDelay: Duration? {
+        switch self {
+        case .text, .space, .backspace: .milliseconds(1800)
+        case .reset, .unreliable, .enter: nil
+        }
+    }
 }
 
 struct KeyboardClassifier {

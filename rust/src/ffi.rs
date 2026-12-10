@@ -1,7 +1,9 @@
+use crate::accents::{self, AccentMatch};
 use crate::{Callbacks, Edit, Engine, Focus, Input, MAX_TOKEN_BYTES};
 use std::{ffi::c_void, slice, str};
 
-type Spell = unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut u8, usize) -> usize;
+type Spell =
+    unsafe extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize, *mut u8, usize) -> usize;
 type ReadFocus = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32;
 type Apply = unsafe extern "C" fn(
     *mut c_void,
@@ -19,13 +21,21 @@ type Apply = unsafe extern "C" fn(
 
 struct ForeignCallbacks {
     context: *mut c_void,
+    brazilian_portuguese: bool,
     spell: Option<Spell>,
     focus: Option<ReadFocus>,
     apply: Option<Apply>,
 }
 
 impl Callbacks for ForeignCallbacks {
-    fn spell(&mut self, core: &str) -> Option<String> {
+    fn brazilian_portuguese(&self) -> bool {
+        self.brazilian_portuguese
+    }
+    fn sentence_formatting(&self) -> bool {
+        true
+    }
+
+    fn spell(&mut self, core: &str, raw: &str) -> Option<String> {
         let spell = self.spell?;
         self.apply?;
         let mut output = [0; MAX_TOKEN_BYTES];
@@ -35,6 +45,8 @@ impl Callbacks for ForeignCallbacks {
                 self.context,
                 core.as_ptr(),
                 core.len(),
+                raw.as_ptr(),
+                raw.len(),
                 output.as_mut_ptr(),
                 output.len(),
             )
@@ -52,6 +64,7 @@ impl Callbacks for ForeignCallbacks {
             0 => Focus::Confirmed,
             1 => Focus::Unavailable,
             3 => Focus::Secure,
+            4 => Focus::SentenceStart,
             _ => Focus::Contradicted,
         }
     }
@@ -109,6 +122,7 @@ unsafe extern "C" fn kc_engine_handle(
     text_len: usize,
     repeated: bool,
     context: *mut c_void,
+    brazilian_portuguese: bool,
     spell: Option<Spell>,
     focus: Option<ReadFocus>,
     apply: Option<Apply>,
@@ -136,9 +150,55 @@ unsafe extern "C" fn kc_engine_handle(
         repeated,
         &mut ForeignCallbacks {
             context,
+            brazilian_portuguese,
             spell,
             focus,
             apply,
         },
     )
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kc_pt_br_accents(
+    word: *const u8,
+    len: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> isize {
+    if word.is_null() || out.is_null() || !(1..=MAX_TOKEN_BYTES).contains(&len) {
+        return 0;
+    }
+    // The C caller supplies readable input and writable, nonoverlapping output.
+    let Ok(word) = str::from_utf8(unsafe { slice::from_raw_parts(word, len) }) else {
+        return 0;
+    };
+    match accents::lookup(word) {
+        AccentMatch::Missing => 0,
+        AccentMatch::Keep => -1,
+        AccentMatch::Replace(result) if result.len() <= capacity => {
+            unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, result.len()) };
+            result.len() as isize
+        }
+        AccentMatch::Replace(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kc_pt_zipf(word: *const u8, len: usize) -> u16 {
+    if word.is_null() || !(1..=MAX_TOKEN_BYTES).contains(&len) {
+        return 0;
+    }
+    // The C caller supplies a readable UTF-8 buffer for this call.
+    let bytes = unsafe { slice::from_raw_parts(word, len) };
+    str::from_utf8(bytes).map_or(0, accents::zipf)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kc_pt_context_count(key: *const u8, len: usize) -> u32 {
+    if key.is_null() || !(1..=MAX_TOKEN_BYTES).contains(&len) {
+        return 0;
+    }
+    // The C caller supplies a readable UTF-8 buffer for this call.
+    let bytes = unsafe { slice::from_raw_parts(key, len) };
+    str::from_utf8(bytes).map_or(0, accents::context_count)
 }

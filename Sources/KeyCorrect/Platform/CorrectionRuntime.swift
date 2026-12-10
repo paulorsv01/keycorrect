@@ -95,6 +95,9 @@ final class CorrectionRuntime {
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let spelling = Spelling()
+    @ObservationIgnored private let languageTool = LanguageToolWorker()
+    @ObservationIgnored private var draftTask: Task<Void, Never>?
+    @ObservationIgnored private var grammarUndo: (original: String, corrected: String, element: AXUIElement, pid: pid_t, time: DispatchTime)?
     @ObservationIgnored private let injection = EventInjection()
     @ObservationIgnored private let accessibility = AccessibilityFocus()
     @ObservationIgnored private let engine = kc_engine_new()
@@ -393,6 +396,8 @@ final class CorrectionRuntime {
     }
 
     private func resetTracking() {
+        cancelDraftReview()
+        grammarUndo = nil
         if handlingEngine {
             engineNeedsReset = true
         } else {
@@ -433,6 +438,7 @@ final class CorrectionRuntime {
             resetTracking()
             return false
         }
+        cancelDraftReview()
         guard status == .running, let engine, let keyboardLayout else { return false }
         refreshSecureInput()
         guard !secureInput else { return false }
@@ -453,6 +459,14 @@ final class CorrectionRuntime {
             isRepeat: isRepeat,
             mayStartComposition: keyboardLayout.mayStartComposition(keyCode: keyCode, flags: flags, keyboardType: keyboardType)
         )
+        let isUndo = input == .backspace
+        let pendingGrammarUndo = grammarUndo
+        grammarUndo = nil
+        if isUndo, let pendingGrammarUndo, undoGrammar(pendingGrammarUndo, proxy: proxy) { return true }
+        if spelling.usesBrazilianPortuguese, app.bundleID.lowercased() == "net.whatsapp.whatsapp" {
+            if let delay = input.draftReviewDelay { scheduleDraftReview(pid: activePID, delay: delay) }
+            return false
+        }
         let kind: Int
         let text: String
         switch input {
@@ -470,7 +484,6 @@ final class CorrectionRuntime {
         case .enter:
             (kind, text) = (KC_INPUT_RETURN, "")
         }
-        let isUndo = input == .backspace
         if input == .space || input == .enter || isUndo {
             guard KeyboardLayout.current()?.id == keyboardLayout.id else {
                 resetTracking()
@@ -483,6 +496,7 @@ final class CorrectionRuntime {
             Array(text.utf8).withUnsafeBufferPointer { bytes in
                 kc_engine_handle(engine, UInt32(kind), activePID, startedAt.uptimeNanoseconds / 1_000_000,
                                  bytes.baseAddress, bytes.count, isRepeat, Unmanaged.passUnretained(delivery).toOpaque(),
+                                 spelling.usesBrazilianPortuguese && spelling.allowsCorrection(of: "e"),
                                  Self.onSpell, Self.onFocus, Self.onApply)
             }
         }
@@ -494,6 +508,66 @@ final class CorrectionRuntime {
             record(delivery, after: input)
         }
         return swallow
+    }
+
+    private func cancelDraftReview() {
+        draftTask?.cancel()
+        draftTask = nil
+    }
+
+    private func scheduleDraftReview(pid: pid_t, delay: Duration) {
+        draftTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled, self.canReviewDraft(pid: pid),
+                  let draft = self.accessibility.draft(pid: pid) else { return }
+            let prepared = await self.spelling.prepareDraft(draft.text)
+            guard !Task.isCancelled, self.canReviewDraft(pid: pid) else { return }
+            let corrected = await self.languageTool.review(prepared, ignored: self.ignoredWords)
+            guard !Task.isCancelled, corrected != draft.text, self.canReviewDraft(pid: pid),
+                  let fresh = self.accessibility.draft(pid: pid), CFEqual(draft.element, fresh.element),
+                  fresh.text == draft.text else { return }
+            switch self.accessibility.replaceDraft(fresh, with: corrected) {
+            case .applied: break
+            case .failed: return
+            case .unavailable:
+                let edit = Self.draftEdit(from: draft.text, to: corrected)
+                guard !edit.insert.contains(where: \.isNewline),
+                      self.injection.post(deleteCount: edit.deletes, inserting: edit.insert, pid: pid, canPost: {
+                          self.canReviewDraft(pid: pid)
+                      }) else { return }
+            }
+            self.resetTracking()
+            self.grammarUndo = (draft.text, corrected, fresh.element, pid, .now())
+        }
+    }
+
+    private func canReviewDraft(pid: pid_t) -> Bool {
+        status == .running && spelling.usesBrazilianPortuguese && activePID == pid &&
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && !IsSecureEventInputEnabled()
+    }
+
+    private static func draftEdit(from original: String, to replacement: String) -> (deletes: Int, insert: String) {
+        let shared = zip(original, replacement).prefix(while: ==).count
+        return (original.count - shared, String(replacement.dropFirst(shared)))
+    }
+
+    private func undoGrammar(
+        _ change: (original: String, corrected: String, element: AXUIElement, pid: pid_t, time: DispatchTime),
+        proxy: CGEventTapProxy
+    ) -> Bool {
+        guard DispatchTime.now() < change.time + .seconds(10), canReviewDraft(pid: change.pid),
+              let current = accessibility.draft(pid: change.pid), CFEqual(current.element, change.element),
+              current.text == change.corrected else { return false }
+        switch accessibility.replaceDraft(current, with: change.original) {
+        case .applied: return true
+        case .failed: return false
+        case .unavailable: break
+        }
+        let edit = Self.draftEdit(from: change.corrected, to: change.original)
+        return !edit.insert.contains(where: \.isNewline) &&
+            injection.post(deleteCount: edit.deletes, inserting: edit.insert, proxy: proxy) {
+                self.canReviewDraft(pid: change.pid)
+            }
     }
 
     private static func unicodeText(of event: CGEvent) -> String {
@@ -522,7 +596,7 @@ final class CorrectionRuntime {
             }
         } else {
             if input == .space { undoPosition = delivery.position }
-            if showRecentCorrections {
+            if showRecentCorrections, !edit.word.isEmpty {
                 recentCorrections.insert(edit, at: 0)
                 if recentCorrections.count > 10 { recentCorrections.removeLast() }
                 if input == .space { pendingRecentID = edit.id }
@@ -545,7 +619,18 @@ final class CorrectionRuntime {
         let spellingDeadline: DispatchTime
         let emissionDeadline: DispatchTime
         var position: AccessibilityFocus.Position?
+        var focusResult: (expected: String, result: AccessibilityFocus.Result)?
         var edit: RecentCorrection?
+
+        func checkFocus(expected: String) -> AccessibilityFocus.Result {
+            if let focusResult, focusResult.expected == expected { return focusResult.result }
+            let result = runtime.accessibility.check(
+                pid: pid, expected: expected, isUndo: isUndo, undoPosition: isUndo ? runtime.undoPosition : nil,
+                emissionDeadline: emissionDeadline
+            )
+            focusResult = (expected, result)
+            return result
+        }
 
         init(runtime: CorrectionRuntime, proxy: CGEventTapProxy, pid: pid_t, isUndo: Bool, startedAt: DispatchTime) {
             self.runtime = runtime
@@ -557,12 +642,23 @@ final class CorrectionRuntime {
         }
     }
 
-    private static let onSpell: KC_SpellCallback = { context, core, length, output, capacity in
-        guard let context, let word = decode(core, length), let output else { return 0 }
+    private static let onSpell: KC_SpellCallback = { context, core, length, raw, rawLength, output, capacity in
+        guard let context, let word = decode(core, length), let expected = decode(raw, rawLength),
+              let output else { return 0 }
         let deliveryRef = Unmanaged<Delivery>.fromOpaque(context)
-        let correction = MainActor.assumeIsolated {
+        let correction: String? = MainActor.assumeIsolated {
             let delivery = deliveryRef.takeUnretainedValue()
-            return delivery.runtime.spelling.correction(for: word, deadline: delivery.spellingDeadline)
+            let spelling = delivery.runtime.spelling
+            let corrected = spelling.correction(for: word, deadline: delivery.spellingDeadline)
+            if spelling.usesBrazilianPortuguese, spelling.allowsCorrection(of: word),
+               PortugueseAgreement.needsContext(word: word, raw: expected),
+               case .confirmed(_, let preceding) = delivery.checkFocus(expected: expected),
+               let agreed = PortugueseAgreement.correction(
+                   word: word, prefix: preceding.prefix, startsDocument: preceding.startsDocument
+               ) {
+                return agreed
+            }
+            return corrected
         }
         guard let correction, correction.utf8.count <= capacity else { return 0 }
         let bytes = Array(correction.utf8)
@@ -579,15 +675,16 @@ final class CorrectionRuntime {
             let delivery = deliveryRef.takeUnretainedValue()
             let runtime = delivery.runtime
             guard !IsSecureEventInputEnabled() else { return UInt32(KC_FOCUS_SECURE) }
-            guard DispatchTime.now() < delivery.spellingDeadline else { return UInt32(KC_FOCUS_CONTRADICTED) }
+            guard DispatchTime.now() < delivery.emissionDeadline else { return UInt32(KC_FOCUS_CONTRADICTED) }
             if delivery.isUndo && runtime.undoPosition == nil {
                 return UInt32(KC_FOCUS_CONTRADICTED)
             }
-            let result = runtime.accessibility.check(pid: delivery.pid, expected: expected, isUndo: delivery.isUndo,
-                                                     undoPosition: delivery.isUndo ? runtime.undoPosition : nil)
-            switch result {
-            case .confirmed(let position):
+            switch delivery.checkFocus(expected: expected) {
+            case .confirmed(let position, let preceding):
                 delivery.position = position
+                if SentenceBoundary.followsSentence(prefix: preceding.prefix, startsDocument: preceding.startsDocument) {
+                    return UInt32(KC_FOCUS_SENTENCE_START)
+                }
                 return UInt32(KC_FOCUS_CONFIRMED)
             case .unavailable:
                 return UInt32(KC_FOCUS_UNAVAILABLE)

@@ -13,6 +13,16 @@ final class EventInjection {
     func post(
         deleteCount: Int, inserting text: String, proxy: CGEventTapProxy, canPost: () -> Bool
     ) -> Bool {
+        post(deleteCount: deleteCount, inserting: text, canPost: canPost) { $0.tapPostEvent(proxy) }
+    }
+
+    func post(deleteCount: Int, inserting text: String, pid: pid_t, canPost: () -> Bool) -> Bool {
+        post(deleteCount: deleteCount, inserting: text, canPost: canPost) { $0.postToPid(pid) }
+    }
+
+    private func post(
+        deleteCount: Int, inserting text: String, canPost: () -> Bool, emit: (CGEvent) -> Void
+    ) -> Bool {
         guard source != nil, 0...65 ~= deleteCount, text.utf8.count <= 512 else { return false }
         var events: [CGEvent] = []
         for _ in 0..<deleteCount {
@@ -30,7 +40,7 @@ final class EventInjection {
             events.append(contentsOf: pair)
         }
         guard !events.isEmpty, canPost() else { return false }
-        for event in events { event.tapPostEvent(proxy) }
+        for event in events { emit(event) }
         return true
     }
 
